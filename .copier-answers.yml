@@ -1,0 +1,7 @@
+_commit: v0.1.0
+_src_path: ./mercora-crawler-template
+allowed_domain: jarir.com
+country_code: ae
+currency: AED
+store_name: jarirbookstore
+store_slug: jarir
