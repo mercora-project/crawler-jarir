@@ -155,8 +155,10 @@ def extract_gtin(src: Dict[str, Any]) -> Optional[str]:
         if raw is None:
             continue
         digits = re.sub(r"\D", "", str(raw))
-        # Reject Jarir's internal 8-digit barcodes; accept only 12-14 digit global GTINs.
+        # Reject Jarir's internal 8-digit barcodes (including zero-padded 12-digit forms).
         if len(digits) not in (12, 13, 14):
+            continue
+        if len(digits.lstrip("0")) <= 8:
             continue
         if validate_gtin(digits):
             return digits

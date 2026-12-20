@@ -64,6 +64,13 @@ def _sample_source(**overrides):
 def test_extract_gtin_rejects_internal_8_digit_codes():
     assert extract_gtin({"bar_code1": "12345678"}) is None
     assert extract_gtin({"bar_code1": "12345678", "bar_code2": "0195949035944"}) == "0195949035944"
+    # Zero-padded internal store barcodes must be rejected
+    assert extract_gtin({"bar_code2": "000020271787"}) is None
+    assert extract_gtin({"bar_code2": "000020527792"}) is None
+    # Valid global UPC-12 (including zero-prefixed), EAN-13, and ISBN-13 must pass
+    assert extract_gtin({"bar_code2": "072067160003"}) == "072067160003"
+    assert extract_gtin({"bar_code2": "195950638233"}) == "195950638233"
+    assert extract_gtin({"bar_code2": "9780132350884"}) == "9780132350884"
     # Invalid check digit
     assert extract_gtin({"bar_code2": "0195949035945"}) is None
 
