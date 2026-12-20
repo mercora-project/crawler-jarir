@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 import scrapy
 from scrapy import signals
 from scrapy.exceptions import DontCloseSpider
+from scrapy.spidermiddlewares.httperror import HttpError
 
 from jarir.items import ProductDetailItem
 from jarir.parsers import (
@@ -386,4 +387,13 @@ class ProductSpider(scrapy.Spider):
             yield ProductDetailItem(**parsed)
 
     def handle_request_error(self, failure):
+        if failure.check(HttpError):
+            response = failure.value.response
+            self.logger.error(
+                "Request failed (status=%s, url=%s): %s",
+                response.status,
+                response.url,
+                failure.value,
+            )
+            return
         self.logger.error("Request failed (%s): %s", failure.request.url, failure.value)
