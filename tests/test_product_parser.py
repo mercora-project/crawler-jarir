@@ -4,6 +4,7 @@ from scrapy.crawler import Crawler
 from scrapy.http import Request, TextResponse
 from scrapy.utils.project import get_project_settings
 
+from jarir.middlewares import LARGE_BODY_SKIP_BYTES, is_store_blocked
 from jarir.parsers import extract_gtin, parse_batch_response, parse_product_source
 from jarir.services.contracts import ProductDetail, ScrapedListingRecord, get_store_id
 from jarir.spiders.product_spider import ProductSpider
@@ -194,3 +195,64 @@ def test_product_spider_handles_cf_challenge_and_batch_yield(monkeypatch):
     yielded = list(spider.parse_pdp(ok_resp))
     assert len(yielded) == 2
     assert {y.sku for y in yielded} == {"666718", "666717"}
+
+
+def test_is_store_blocked_skips_json_and_large_bodies():
+    json_payload = json.dumps({"title": "Access Denied: Just a moment"}).encode("utf-8")
+    assert is_store_blocked(json_payload, status=200, headers={"Content-Type": "application/json; charset=utf-8"}) is False
+
+    xml_payload = b"<url><loc>https://www.jarir.com/ae-en/access-denied-123.html</loc></url><!-- Just a moment... -->"
+    assert is_store_blocked(xml_payload, status=200, headers={"Content-Type": "application/xml"}) is False
+
+    large_html = ("<html><body>Access Denied " + ("x" * LARGE_BODY_SKIP_BYTES) + "</body></html>").encode("utf-8")
+    assert is_store_blocked(large_html, status=200, headers={"Content-Type": "text/html"}) is False
+
+    small_cf_html = b"<html><title>Just a moment...</title></html>"
+    assert is_store_blocked(small_cf_html, status=200, headers={"Content-Type": "text/html"}) is True
+    assert is_store_blocked(b"{}", status=403, headers={"Content-Type": "application/json"}) is True
+    assert is_store_blocked(json_payload, status=200, headers={"Content-Type": "application/json", "cf-mitigated": "challenge"}) is True
+
+
+def test_gtm_brand_fallback_when_brand_missing_or_numeric():
+    item_missing = parse_product_source(
+        _sample_source(brand=None, jarir_brand=None, brand_label=None, manufacturer_label=None, GTM_brand="Sony"),
+        country=AE_COUNTRY,
+    )
+    assert item_missing is not None
+    assert item_missing["brand"] == "Sony"
+
+    item_numeric = parse_product_source(
+        _sample_source(brand="12345", jarir_brand=None, brand_label=None, manufacturer_label=None, GTM_brand="sony"),
+        country=AE_COUNTRY,
+    )
+    assert item_numeric is not None
+    assert item_numeric["brand"] == "Sony"
+
+
+def test_book_item_with_isbn13_and_missing_optional_fields():
+    book_src = {
+        "sku": "27177",
+        "status": 1,
+        "name": "Clean Code: A Handbook of Agile Software Craftsmanship",
+        "bar_code1": "12345678",
+        "bar_code2": "9780132350884",
+        "final_price": 149.0,
+        "regular_price": 149.0,
+        "is_stock_available": True,
+        "url_path": "clean-code-27177.html",
+        "category": [{"level": 1, "name": "Books"}],
+    }
+    item = parse_product_source(book_src, country=AE_COUNTRY)
+    assert item is not None
+    assert item["express_delivery"] is False
+    assert item["rating"] is None
+    assert item["rating_count"] is None
+    assert item["model_number"] is None
+
+    attrs = json.loads(item["raw_attributes_json"])
+    assert attrs["gtin"] == "9780132350884"
+    assert attrs["ean_or_upc"] == "9780132350884"
+    assert attrs["breadcrumbs"] == ["Books"]
+
+    record = ScrapedListingRecord.from_product_detail(ProductDetail(**item)).to_backend_dict()
+    assert record["IsPrimeOrExpress"] is False

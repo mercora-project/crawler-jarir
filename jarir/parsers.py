@@ -164,7 +164,7 @@ def extract_gtin(src: Dict[str, Any]) -> Optional[str]:
 
 
 def _extract_brand(src: Dict[str, Any]) -> Optional[str]:
-    for field in ("jarir_brand", "brand_label", "manufacturer_label", "brand"):
+    for field in ("brand", "GTM_brand", "jarir_brand", "brand_label", "manufacturer_label"):
         raw = src.get(field)
         if raw is None:
             continue
