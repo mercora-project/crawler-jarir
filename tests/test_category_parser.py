@@ -105,3 +105,39 @@ def test_category_url_spider_emits_batch_discovered_items(monkeypatch):
     assert items[0].url.endswith("/size/40")
     assert not hasattr(items[0], "specifications")
     assert not hasattr(items[0], "seller_name")
+
+
+def test_category_urls_daemon_stays_alive_and_consumes_start_url_trigger(monkeypatch):
+    from unittest.mock import MagicMock
+    import pytest
+    from scrapy.exceptions import DontCloseSpider
+
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "jarir.settings")
+    settings = get_project_settings()
+    crawler = Crawler(CategoryUrlSpider, settings)
+
+    spider = CategoryUrlSpider.from_crawler(crawler, countries="ae", save_to_redis="true")
+    mock_svc = MagicMock()
+    mock_svc.get_start_url_key.return_value = "mercora:jarir:start_url"
+    mock_svc.pop_start_job.side_effect = [None, {"country": "sa"}]
+    spider.redis_service = mock_svc
+    spider.daemon_mode = True
+    spider.daemon_poll_interval = 0.0
+    spider.crawler.engine = MagicMock()
+
+    with pytest.raises(DontCloseSpider):
+        spider.spider_idle()
+    assert spider.crawler.engine.crawl.call_count == 0
+
+    with pytest.raises(DontCloseSpider):
+        spider.spider_idle()
+    assert spider.crawler.engine.crawl.call_count == 1
+    assert spider.active_job_countries == ["sa"]
+
+    one_shot_spider = CategoryUrlSpider.from_crawler(crawler, countries="ae", one_shot="true")
+    assert one_shot_spider.daemon_mode is False
+    assert one_shot_spider.spider_idle() is None
+
+    dry_spider = CategoryUrlSpider.from_crawler(crawler, countries="ae", save_to_redis="false")
+    assert dry_spider.daemon_mode is False
+    assert dry_spider.spider_idle() is None
