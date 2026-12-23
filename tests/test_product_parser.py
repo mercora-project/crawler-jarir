@@ -424,3 +424,24 @@ def test_middleware_refcounted_rotation_never_closes_inflight_session(monkeypatc
     # Session 1 must finish its request BEFORE being closed
     assert events.index(("end", 1)) < events.index(("close", 1))
     assert events.index(("start", 2)) < events.index(("end", 1))
+
+
+def test_jarir_loop_b_converts_storefront_url_to_batch_api(monkeypatch):
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "jarir.settings")
+    settings = get_project_settings()
+    crawler = Crawler(ProductSpider, settings)
+    spider = ProductSpider.from_crawler(
+        crawler,
+        countries="ae",
+        urls="https://www.jarir.com/ae-en/sample-phone-666718.html",
+        save_to_redis="false",
+    )
+    targets = spider._load_direct_targets()
+    assert len(targets) == 1
+    assert "/api/catalogv2/" in targets[0]["url"]
+    assert "666718" in targets[0]["url"]
+
+    req = spider._make_pdp_request({"sku": "batch:ae:1234", "url": "https://www.jarir.com/ae-en/sample-item-666717.html", "country_code": "ae"})
+    assert req is not None
+    assert "/api/catalogv2/" in req.url
+    assert "666717" in req.url

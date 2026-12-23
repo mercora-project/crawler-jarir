@@ -12,6 +12,7 @@ from jarir.parsers import (
     BATCH_SIZE,
     build_batch_api_url,
     chunk_skus,
+    extract_sku_from_url,
     make_batch_sku,
     parse_batch_response,
 )
@@ -187,13 +188,19 @@ class ProductSpider(scrapy.Spider):
         store = str(country.get("store") or country.get("prefix") or f"{c_code}-en").strip()
 
         requested_skus = target.get("requested_skus")
-        target_url = target.get("url")
+        raw_url = str(target.get("url") or "").strip()
+        target_url = raw_url if "/api/catalogv2/" in raw_url else ""
         if not target_url:
             raw_sku = str(target.get("sku") or "").strip()
-            if not raw_sku:
-                return None
-            sku_list = [s.strip() for s in raw_sku.split(",") if s.strip()]
+            sku_list: List[str] = []
+            if raw_sku and not raw_sku.startswith("batch:"):
+                sku_list = [s.strip() for s in raw_sku.split(",") if s.strip()]
+            elif raw_url:
+                extracted = extract_sku_from_url(raw_url)
+                if extracted:
+                    sku_list = [extracted]
             if not sku_list:
+                self.logger.warning("Could not resolve Jarir batch API URL from target: %s", target)
                 return None
             requested_skus = sku_list
             target_url = build_batch_api_url(store, sku_list, batch_size=self.batch_size)
@@ -245,14 +252,28 @@ class ProductSpider(scrapy.Spider):
                 )
 
         for url in self.urls_list:
-            targets.append(
-                {
-                    "sku": url,
-                    "url": url,
-                    "requested_skus": _extract_skus_from_batch_url(url),
-                    "country_code": c_code,
-                }
-            )
+            if "/api/catalogv2/" in url:
+                targets.append(
+                    {
+                        "sku": url,
+                        "url": url,
+                        "requested_skus": _extract_skus_from_batch_url(url),
+                        "country_code": c_code,
+                    }
+                )
+            else:
+                extracted = extract_sku_from_url(url)
+                if extracted:
+                    targets.append(
+                        {
+                            "sku": extracted,
+                            "url": build_batch_api_url(store, [extracted], batch_size=self.batch_size),
+                            "requested_skus": [extracted],
+                            "country_code": c_code,
+                        }
+                    )
+                else:
+                    self.logger.warning("Could not extract SKU from Jarir URL: %s", url)
         return targets
 
     def _pop_redis_batch(self) -> List[Dict[str, Any]]:
