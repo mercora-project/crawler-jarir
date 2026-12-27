@@ -445,3 +445,42 @@ def test_jarir_loop_b_converts_storefront_url_to_batch_api(monkeypatch):
     assert req is not None
     assert "/api/catalogv2/" in req.url
     assert "666717" in req.url
+
+
+def test_jarir_countries_all_default_and_refresh_bypass(monkeypatch):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "jarir.settings")
+    settings = get_project_settings()
+    crawler = Crawler(ProductSpider, settings)
+
+    # Bare Redis daemon defaults to all 5 countries
+    spider = ProductSpider.from_crawler(crawler, save_to_redis="false")
+    assert set(spider.target_countries.keys()) == {"ae", "sa", "kw", "qa", "bh"}
+
+    # -a countries=all expands to all 5 countries
+    spider_all = ProductSpider.from_crawler(crawler, countries="all", save_to_redis="false")
+    assert set(spider_all.target_countries.keys()) == {"ae", "sa", "kw", "qa", "bh"}
+
+    # Refresh bypasses seen_keys/is_crawled and same SKU is isolated per country
+    mock_svc = MagicMock()
+    spider.redis_service = mock_svc
+    spider.target_countries = {k: v for k, v in spider.target_countries.items() if k in ("ae", "sa")}
+    spider.seen_keys = {("ae", "123")}
+    mock_svc.is_crawled.side_effect = lambda store, cc, sku: cc == "ae"
+    mock_svc.pop_crawl_targets.side_effect = [
+        [
+            {"sku": "123", "country_code": "ae"},
+            {"sku": "123", "country_code": "ae", "job_type": "refresh"},
+        ],
+        [],
+        [
+            {"sku": "123", "country_code": "sa"},
+        ],
+        [],
+    ]
+    batch = spider._pop_redis_batch()
+    assert [(b["country_code"], b["sku"], b.get("job_type")) for b in batch] == [
+        ("ae", "123", "refresh"),
+        ("sa", "123", None),
+    ]
