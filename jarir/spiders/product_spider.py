@@ -1,6 +1,8 @@
+import json
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import scrapy
 from scrapy import signals
@@ -226,6 +228,7 @@ class ProductSpider(scrapy.Spider):
             "Accept-Language": country.get("accept_language", "en-AE,en;q=0.9"),
         }
 
+        is_refresh = str(target.get("job_type") or "").strip().lower() == "refresh"
         return scrapy.Request(
             url=target_url,
             callback=self.parse_pdp,
@@ -236,6 +239,9 @@ class ProductSpider(scrapy.Spider):
                 "requested_skus": requested_skus,
                 "country": country,
                 "category": category,
+                "target": target,
+                "is_refresh": is_refresh,
+                "handle_httpstatus_list": [404, 410],
                 "extra_headers": headers,
             },
         )
@@ -404,6 +410,41 @@ class ProductSpider(scrapy.Spider):
             time.sleep(self.daemon_poll_interval)
         raise DontCloseSpider
 
+    def _build_refresh_oos_item(
+        self,
+        target: Dict[str, Any],
+        country: Dict[str, Any],
+        reason: str,
+        url: Optional[str] = None,
+    ) -> ProductDetailItem:
+        raw_attrs: Dict[str, Any] = {
+            "availability_reason": reason,
+            "discount_percent": None,
+        }
+        if target.get("job_id") is not None:
+            raw_attrs["job_id"] = target.get("job_id")
+        if target.get("listing_id") is not None:
+            raw_attrs["listing_id"] = target.get("listing_id")
+        return ProductDetailItem(
+            sku=str(target.get("sku") or "").strip(),
+            url=url or str(target.get("url") or ""),
+            title=str(target.get("title") or target.get("raw_title") or ""),
+            current_price=None,
+            original_price=None,
+            currency=str(country.get("currency") or "AED").upper(),
+            country_code=str(country.get("code") or "ae").lower(),
+            in_stock=False,
+            seller_name=None,
+            express_delivery=False,
+            images=[],
+            specifications={"availability_reason": reason},
+            store_id=country.get("store_id"),
+            category_id=target.get("category_id"),
+            category_name=target.get("category_name"),
+            raw_attributes_json=json.dumps(raw_attrs, ensure_ascii=False),
+            scraped_at_utc=datetime.now(timezone.utc).isoformat(),
+        )
+
     def parse_pdp(self, response):
         cf_mitigated = response.headers.get(b"cf-mitigated", b"").decode("utf-8", errors="ignore").strip().lower()
         if response.status == 403 or cf_mitigated == "challenge":
@@ -417,7 +458,14 @@ class ProductSpider(scrapy.Spider):
 
         country = response.meta["country"]
         category = response.meta.get("category")
+        target = response.meta.get("target") or {"sku": response.meta.get("sku", ""), "url": response.url}
+        is_refresh = bool(response.meta.get("is_refresh"))
         requested_skus = response.meta.get("requested_skus") or _extract_skus_from_batch_url(response.url)
+
+        if response.status in (404, 410):
+            if is_refresh:
+                yield self._build_refresh_oos_item(target, country, f"http_{response.status}")
+            return
 
         items = parse_batch_response(
             response.text,
@@ -425,6 +473,10 @@ class ProductSpider(scrapy.Spider):
             requested_skus=requested_skus,
             category=category,
         )
+        if not items:
+            if is_refresh and str(target.get("sku") or "").strip():
+                yield self._build_refresh_oos_item(target, country, "api_not_found")
+            return
         for parsed in items:
             yield ProductDetailItem(**parsed)
 
